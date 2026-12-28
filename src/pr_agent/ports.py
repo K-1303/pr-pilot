@@ -1,0 +1,13 @@
+from typing import Protocol
+
+from pr_agent.domain.models import PR, Update
+
+
+class CodeHost(Protocol):
+    def list_prs(self) -> list[PR]: ...
+
+
+class Messenger(Protocol):
+    def send(self, text: str) -> None: ...
+    def check_chat(self) -> bool: ...
+    def updates(self, offset: int) -> list[Update]: ...

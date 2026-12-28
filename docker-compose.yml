@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: pr_agent
+      POSTGRES_USER: pr_agent
+      POSTGRES_PASSWORD: pr_agent
+    ports:
+      - "5432:5432"
+    volumes:
+      - pr_agent_postgres:/var/lib/postgresql/data
+
+volumes:
+  pr_agent_postgres:
