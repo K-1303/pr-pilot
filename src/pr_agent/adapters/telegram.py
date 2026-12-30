@@ -39,6 +39,12 @@ class TelegramAdapter:
             message = item.get("message", {})
             chat_id = message.get("chat", {}).get("id")
             text = message.get("text")
-            if chat_id is not None and text is not None:
-                updates.append(Update(chat_id=int(chat_id), text=str(text)))
+            if chat_id is not None:
+                updates.append(
+                    Update(
+                        update_id=int(item["update_id"]),
+                        chat_id=int(chat_id),
+                        text=str(text or ""),
+                    )
+                )
         return updates

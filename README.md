@@ -1,6 +1,8 @@
 # PR Agent
 
-Phase 1 is a read-only command that lists authored PRs and PRs needing review.
+The service lists authored PRs and PRs needing review, detects changes, and queues work.
+The long-running command sends a daily Telegram summary and accepts `/summary` in the
+configured chat.
 
 ## Setup
 
@@ -12,3 +14,6 @@ docker compose up -d postgres
 uv run pr-agent migrate
 uv run pr-agent summary
 ```
+
+Run one PR poll with `uv run pr-agent poll`, or start the polling loop with
+`uv run pr-agent run`.

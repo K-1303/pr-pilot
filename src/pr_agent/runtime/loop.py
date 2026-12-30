@@ -1,0 +1,87 @@
+import logging
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import httpx
+import psycopg
+
+from pr_agent.config import Config
+from pr_agent.ports import CodeHost, JobQueue, Messenger, RuntimeStore
+from pr_agent.services.poll import PollService
+from pr_agent.services.summary import format_summary
+
+logger = logging.getLogger(__name__)
+
+
+def run_loop(
+    config: Config,
+    host: CodeHost,
+    messenger: Messenger,
+    state: RuntimeStore,
+    queue: JobQueue,
+) -> None:
+    poller = PollService(host, state)
+    zone = ZoneInfo(config.timezone)
+    summary_hour, summary_minute = map(int, config.summary_time.split(":"))
+    queue.reset_stuck()
+    next_poll = 0.0
+
+    while True:
+        now = datetime.now(zone)
+        if time.monotonic() >= next_poll:
+            try:
+                count = poller.poll()
+                logger.info("PR poll complete; queued %d jobs", count)
+            except (httpx.HTTPError, psycopg.Error):
+                logger.exception("PR poll failed")
+            next_poll = time.monotonic() + config.poll_seconds
+
+        try:
+            _read_updates(messenger, state, host, config.telegram_chat_id)
+        except (httpx.HTTPError, psycopg.Error, PermissionError):
+            logger.exception("Telegram update handling failed")
+
+        if (now.hour, now.minute) >= (summary_hour, summary_minute):
+            date = now.date().isoformat()
+            try:
+                if state.last_summary_date() != date:
+                    queue.enqueue("summary", "daily", {"date": date}, f"summary:{date}")
+                    state.set_last_summary_date(date)
+            except psycopg.Error:
+                logger.exception("Could not schedule daily summary")
+
+        try:
+            _send_one_summary(queue, messenger, host)
+        except psycopg.Error:
+            logger.exception("Daily summary job failed")
+        time.sleep(1)
+
+
+def _read_updates(
+    messenger: Messenger, state: RuntimeStore, host: CodeHost, allowed_chat_id: int
+) -> None:
+    offset = state.telegram_offset()
+    for update in messenger.updates(offset):
+        words = update.text.strip().split(maxsplit=1)
+        if (
+            update.chat_id == allowed_chat_id
+            and words
+            and words[0].split("@")[0] == "/summary"
+        ):
+            messenger.send(format_summary(host.list_prs()))
+        offset = update.update_id + 1
+        state.set_telegram_offset(offset)
+
+
+def _send_one_summary(queue: JobQueue, messenger: Messenger, host: CodeHost) -> None:
+    job = queue.claim(kind="summary")
+    if job is None:
+        return
+    try:
+        messenger.send(format_summary(host.list_prs()))
+    except (httpx.HTTPError, PermissionError):
+        logger.exception("Daily summary failed")
+        queue.retry(job)
+    else:
+        queue.complete(job.id)

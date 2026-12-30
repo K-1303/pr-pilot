@@ -7,10 +7,27 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: pr_agent
+          POSTGRES_USER: pr_agent
+          POSTGRES_PASSWORD: pr_agent
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pr_agent -d pr_agent"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://pr_agent:pr_agent@localhost:5432/pr_agent
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --locked
+      - run: uv run pr-agent migrate
       - run: uv run ruff check .
       - run: uv run mypy src tests
       - run: uv run pytest
