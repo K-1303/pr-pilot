@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import psycopg
 from psycopg.types.json import Jsonb
 
@@ -9,16 +11,21 @@ class PostgresJobQueue:
         self._database_url = database_url
 
     def enqueue(
-        self, kind: str, thread_id: str, payload: dict[str, str], dedupe_key: str
+        self,
+        kind: str,
+        thread_id: str,
+        payload: dict[str, str],
+        dedupe_key: str,
+        run_at: datetime | None = None,
     ) -> None:
         with psycopg.connect(self._database_url) as connection:
             connection.execute(
                 """
-                INSERT INTO jobs (kind, thread_id, payload, dedupe_key)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO jobs (kind, thread_id, payload, dedupe_key, run_at)
+                VALUES (%s, %s, %s, %s, COALESCE(%s, now()))
                 ON CONFLICT (dedupe_key) DO NOTHING
                 """,
-                (kind, thread_id, Jsonb(payload), dedupe_key),
+                (kind, thread_id, Jsonb(payload), dedupe_key, run_at),
             )
 
     def reset_stuck(self) -> None:
@@ -32,7 +39,7 @@ class PostgresJobQueue:
                 """
             )
 
-    def claim(self, kind: str | None = None) -> Job | None:
+    def claim(self, kind: str | None = None, thread_id: str | None = None) -> Job | None:
         with psycopg.connect(self._database_url) as connection:
             row = connection.execute(
                 """
@@ -42,13 +49,14 @@ class PostgresJobQueue:
                   SELECT id FROM jobs
                   WHERE status = 'pending' AND run_at <= now() AND attempts < 3
                     AND (%s::text IS NULL OR kind = %s)
+                    AND (%s::text IS NULL OR thread_id = %s)
                   ORDER BY run_at
                   FOR UPDATE SKIP LOCKED
                   LIMIT 1
                 )
                 RETURNING id, kind, thread_id, payload, attempts
                 """,
-                (kind, kind),
+                (kind, kind, thread_id, thread_id),
             ).fetchone()
         if row is None:
             return None

@@ -13,6 +13,11 @@ src/pr_agent.egg-info/requires.txt
 src/pr_agent.egg-info/top_level.txt
 src/pr_agent/adapters/github.py
 src/pr_agent/adapters/telegram.py
+src/pr_agent/adapters/postgres/jobs.py
 src/pr_agent/adapters/postgres/migrate.py
+src/pr_agent/adapters/postgres/state.py
 src/pr_agent/domain/models.py
+src/pr_agent/domain/rules.py
+src/pr_agent/runtime/loop.py
+src/pr_agent/services/poll.py
 src/pr_agent/services/summary.py

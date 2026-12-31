@@ -1,4 +1,6 @@
+from pr_agent.adapters.agent.build import build_reviewer
 from pr_agent.adapters.github import GitHubAdapter
+from pr_agent.adapters.postgres.checkpointer import open_checkpointer
 from pr_agent.adapters.postgres.jobs import PostgresJobQueue
 from pr_agent.adapters.postgres.state import PostgresPRState
 from pr_agent.adapters.telegram import TelegramAdapter
@@ -9,7 +11,7 @@ from pr_agent.services.poll import PollService
 
 
 def build_adapters(config: Config) -> tuple[CodeHost, Messenger]:
-    host = GitHubAdapter(config.github_token, config.repositories)
+    host = GitHubAdapter(config.github_token, config.repositories, config.max_diff_chars)
     messenger = TelegramAdapter(config.telegram_token, config.telegram_chat_id)
     return host, messenger
 
@@ -24,4 +26,6 @@ def run(config: Config) -> None:
     host, messenger = build_adapters(config)
     state = PostgresPRState(config.database_url)
     queue = PostgresJobQueue(config.database_url)
-    run_loop(config, host, messenger, state, queue)
+    with open_checkpointer(config.database_url) as checkpointer:
+        reviewer = build_reviewer(config, host, queue, checkpointer)
+        run_loop(config, host, messenger, state, queue, reviewer)

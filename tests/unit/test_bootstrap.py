@@ -1,3 +1,5 @@
+import pytest
+
 from pr_agent.config import Config
 
 
@@ -11,3 +13,24 @@ def test_repositories_are_trimmed() -> None:
     )
 
     assert config.repositories == ["owner/one", "owner/two"]
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "google_genai:gemini-model",
+        "openai:model",
+        "anthropic:model",
+    ],
+)
+def test_config_accepts_each_supported_model_provider(model: str) -> None:
+    config = Config(
+        database_url="postgresql://localhost/pr_agent",
+        github_token="test",
+        repos="owner/repo",
+        telegram_token="test",
+        telegram_chat_id=123,
+        model=model,
+    )
+
+    assert config.model == model

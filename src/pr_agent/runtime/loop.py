@@ -7,9 +7,10 @@ import httpx
 import psycopg
 
 from pr_agent.config import Config
-from pr_agent.ports import CodeHost, JobQueue, Messenger, RuntimeStore
+from pr_agent.ports import CodeHost, JobQueue, Messenger, Reviewer, RuntimeStore
 from pr_agent.services.poll import PollService
 from pr_agent.services.summary import format_summary
+from pr_agent.services.work import WorkService
 
 logger = logging.getLogger(__name__)
 
@@ -20,8 +21,10 @@ def run_loop(
     messenger: Messenger,
     state: RuntimeStore,
     queue: JobQueue,
+    reviewer: Reviewer,
 ) -> None:
     poller = PollService(host, state)
+    worker = WorkService(queue, reviewer, messenger)
     zone = ZoneInfo(config.timezone)
     summary_hour, summary_minute = map(int, config.summary_time.split(":"))
     queue.reset_stuck()
@@ -55,6 +58,11 @@ def run_loop(
             _send_one_summary(queue, messenger, host)
         except psycopg.Error:
             logger.exception("Daily summary job failed")
+
+        try:
+            worker.run_one()
+        except psycopg.Error:
+            logger.exception("Could not process PR review job")
         time.sleep(1)
 
 

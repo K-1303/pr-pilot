@@ -2,6 +2,9 @@ Metadata-Version: 2.4
 Name: pr-agent
 Version: 0.1.0
 Requires-Python: >=3.12
+Requires-Dist: deepagents<1,>=0.7
 Requires-Dist: httpx<1,>=0.28
-Requires-Dist: psycopg[binary]<4,>=3.2
+Requires-Dist: langchain[anthropic,google-genai,openai]<2,>=1
+Requires-Dist: langgraph-checkpoint-postgres<4,>=3.3
+Requires-Dist: psycopg[binary,pool]<4,>=3.2
 Requires-Dist: pydantic-settings<3,>=2.7
