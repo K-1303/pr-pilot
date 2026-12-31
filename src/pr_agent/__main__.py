@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(prog="pr-agent")
     subcommands = parser.add_subparsers(dest="command", required=True)
     subcommands.add_parser("migrate")

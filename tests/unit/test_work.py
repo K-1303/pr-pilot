@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pr_agent.domain.models import Job, Update
+from pr_agent.domain.models import Draft, DraftStatus, Job, Update
 from pr_agent.services.work import ReviewError, WorkService
 
 
@@ -40,6 +40,58 @@ class FakeQueue:
         return None
 
 
+class FakeDraftStore:
+    def __init__(self, drafts: list[Draft] | None = None) -> None:
+        self.drafts = drafts or []
+        self.notified: list[int] = []
+
+    def create(
+        self,
+        pr_ref: str,
+        head_sha: str,
+        body: str,
+        path: str | None,
+        line: int | None,
+        reply_to: int | None,
+    ) -> Draft:
+        del pr_ref, head_sha, body, path, line, reply_to
+        raise AssertionError("unused")
+
+    def get(self, draft_id: int) -> Draft | None:
+        del draft_id
+        return None
+
+    def get_by_message_id(self, message_id: int) -> Draft | None:
+        del message_id
+        return None
+
+    def waiting_without_message(self, pr_ref: str) -> list[Draft]:
+        return [draft for draft in self.drafts if draft.pr_ref == pr_ref]
+
+    def set_message_id(self, draft_id: int, message_id: int) -> None:
+        del message_id
+        self.notified.append(draft_id)
+        self.drafts = [draft for draft in self.drafts if draft.id != draft_id]
+
+    def edit_waiting(self, draft_id: int, body: str) -> bool:
+        del draft_id, body
+        return False
+
+    def start_posting(self, draft_id: int) -> Draft | None:
+        del draft_id
+        return None
+
+    def transition(
+        self,
+        draft_id: int,
+        from_status: DraftStatus,
+        to_status: DraftStatus,
+        external_id: str | None = None,
+    ) -> bool:
+        del draft_id, from_status, to_status, external_id
+        return False
+
+
 class FakeReviewer:
     def __init__(self, result: str | Exception) -> None:
         self.result = result
@@ -59,6 +111,19 @@ class FakeMessenger:
     def send(self, text: str) -> None:
         self.messages.append(text)
 
+    def send_draft(self, text: str, draft_id: int) -> int:
+        del text, draft_id
+        return 1
+
+    def edit_draft(self, message_id: int, text: str, draft_id: int) -> None:
+        del message_id, text, draft_id
+
+    def finish_draft(self, message_id: int, text: str) -> None:
+        del message_id, text
+
+    def answer_callback(self, callback_query_id: str, text: str) -> None:
+        del callback_query_id, text
+
     def check_chat(self) -> bool:
         return True
 
@@ -73,7 +138,7 @@ def test_work_reviews_pr_on_its_thread_and_sends_report() -> None:
     reviewer = FakeReviewer("No actionable findings.")
     messenger = FakeMessenger()
 
-    assert WorkService(queue, reviewer, messenger).run_one()
+    assert WorkService(queue, reviewer, messenger, FakeDraftStore()).run_one()
 
     assert reviewer.calls[0][0] == job.thread_id
     assert "commits" in reviewer.calls[0][1]
@@ -87,8 +152,34 @@ def test_review_failure_retries_without_sending_a_report() -> None:
     queue = FakeQueue(job)
     messenger = FakeMessenger()
 
-    assert WorkService(queue, FakeReviewer(ReviewError("model unavailable")), messenger).run_one()
+    assert WorkService(
+        queue, FakeReviewer(ReviewError("model unavailable")), messenger, FakeDraftStore()
+    ).run_one()
 
     assert messenger.messages == []
     assert queue.retried == [job]
     assert queue.completed == []
+
+
+def test_work_sends_approval_card_for_agent_proposed_draft() -> None:
+    job = Job(9, "pr_change", "owner/repo#12", {"kind": "opened", "detail": "sha"}, 0)
+    draft = Draft(
+        id=14,
+        pr_ref=job.thread_id,
+        head_sha="sha",
+        body="Please handle this case.",
+        final_body=None,
+        path="src/app.py",
+        line=8,
+        reply_to=None,
+        status="waiting",
+    )
+    queue = FakeQueue(job)
+    drafts = FakeDraftStore([draft])
+    messenger = FakeMessenger()
+
+    assert WorkService(queue, FakeReviewer("One finding."), messenger, drafts).run_one()
+
+    assert len(messenger.messages) == 1
+    assert drafts.notified == [14]
+    assert queue.completed == [9]

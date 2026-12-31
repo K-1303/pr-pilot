@@ -3,7 +3,8 @@ import logging
 import httpx
 
 from pr_agent.domain.models import Job
-from pr_agent.ports import JobQueue, Messenger, Reviewer
+from pr_agent.ports import DraftStore, JobQueue, Messenger, Reviewer
+from pr_agent.services.approval import format_draft
 
 logger = logging.getLogger(__name__)
 
@@ -13,10 +14,17 @@ class ReviewError(Exception):
 
 
 class WorkService:
-    def __init__(self, queue: JobQueue, reviewer: Reviewer, messenger: Messenger) -> None:
+    def __init__(
+        self,
+        queue: JobQueue,
+        reviewer: Reviewer,
+        messenger: Messenger,
+        drafts: DraftStore,
+    ) -> None:
         self._queue = queue
         self._reviewer = reviewer
         self._messenger = messenger
+        self._drafts = drafts
 
     def run_one(self) -> bool:
         job = self._queue.claim(kind="pr_change")
@@ -28,6 +36,9 @@ class WorkService:
         try:
             report = self._reviewer.run(job.thread_id, self._prompt(job))
             self._messenger.send(self._telegram_report(job.thread_id, report))
+            for draft in self._drafts.waiting_without_message(job.thread_id):
+                message_id = self._messenger.send_draft(format_draft(draft), draft.id)
+                self._drafts.set_message_id(draft.id, message_id)
         except (ReviewError, httpx.HTTPError, PermissionError):
             logger.exception("Could not process PR review job %d", job.id)
             self._queue.retry(job)

@@ -26,6 +26,7 @@ class FakeResponse:
 class FakeClient:
     def __init__(self, forbid_checks: bool = False) -> None:
         self.forbid_checks = forbid_checks
+        self.posts: list[tuple[str, dict[str, str | int]]] = []
 
     def get(
         self, path: str, params: dict[str, object], headers: dict[str, str] | None = None
@@ -56,7 +57,13 @@ class FakeClient:
             return FakeResponse({"check_runs": [{"status": "completed", "conclusion": "success"}]})
         if path.endswith("/status"):
             return FakeResponse({"state": "success", "statuses": []})
+        if "comments" in path and params.get("page") == 1:
+            return FakeResponse([{"id": 321, "body": "<!-- pr-agent-draft:4 -->"}])
         return FakeResponse([])
+
+    def post(self, path: str, json: dict[str, str | int]) -> FakeResponse:
+        self.posts.append((path, json))
+        return FakeResponse({"id": 987})
 
 
 def test_list_prs_uses_current_head_and_ci_status() -> None:
@@ -90,3 +97,38 @@ def test_missing_checks_permission_returns_unknown_ci_without_failing_poll() -> 
     adapter._client = FakeClient(forbid_checks=True)  # type: ignore[assignment]
 
     assert adapter._get_ci_status("owner/repo", "abc") is None
+
+
+def test_comments_support_general_inline_and_review_reply_endpoints() -> None:
+    adapter = GitHubAdapter("token", ["owner/repo"])
+    client = FakeClient()
+    adapter._client = client  # type: ignore[assignment]
+
+    assert adapter.post_comment("owner/repo#12", "general", "sha", None, None, None) == "987"
+    assert adapter.post_comment("owner/repo#12", "inline", "sha", "src/a.py", 8, None) == "987"
+    assert adapter.post_comment("owner/repo#12", "reply", "sha", None, None, 456) == "987"
+
+    assert client.posts == [
+        ("/repos/owner/repo/issues/12/comments", {"body": "general"}),
+        (
+            "/repos/owner/repo/pulls/12/comments",
+            {
+                "body": "inline",
+                "commit_id": "sha",
+                "path": "src/a.py",
+                "line": 8,
+                "side": "RIGHT",
+            },
+        ),
+        ("/repos/owner/repo/pulls/12/comments", {"body": "reply", "in_reply_to": 456}),
+    ]
+    assert adapter.find_comment_by_marker("owner/repo#12", "<!-- pr-agent-draft:4 -->") == "321"
+
+
+def test_comments_include_github_ids_for_reply_drafts() -> None:
+    adapter = GitHubAdapter("token", ["owner/repo"])
+    adapter._client = FakeClient()  # type: ignore[assignment]
+
+    comments = adapter.get_comments("owner/repo#12")
+
+    assert comments[0].id == 321

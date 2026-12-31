@@ -110,6 +110,7 @@ class GitHubAdapter:
                         author=str(item.get("user", {}).get("login") or "unknown"),
                         body=str(item.get("body") or ""),
                         created_at=str(item.get("created_at") or ""),
+                        id=int(item["id"]) if item.get("id") is not None else None,
                         path=item.get("path"),
                         line=item.get("line") or item.get("original_line"),
                     )
@@ -120,6 +121,52 @@ class GitHubAdapter:
         repo, number = self._parse_ref(ref)
         detail = self._get_json(f"/repos/{repo}/pulls/{number}")
         return self._get_ci_status(repo, str(detail["head"]["sha"]))
+
+    def find_comment_by_marker(self, ref: str, marker: str) -> str | None:
+        repo, number = self._parse_ref(ref)
+        for endpoint in (
+            f"/repos/{repo}/issues/{number}/comments",
+            f"/repos/{repo}/pulls/{number}/comments",
+        ):
+            page = 1
+            while True:
+                comments = self._get_json(endpoint, {"per_page": 100, "page": page})
+                for comment in comments:
+                    if marker in str(comment.get("body") or ""):
+                        return str(comment["id"])
+                if len(comments) < 100:
+                    break
+                page += 1
+        return None
+
+    def post_comment(
+        self,
+        ref: str,
+        body: str,
+        head_sha: str,
+        path: str | None,
+        line: int | None,
+        reply_to: int | None,
+    ) -> str:
+        repo, number = self._parse_ref(ref)
+        if reply_to is not None:
+            endpoint = f"/repos/{repo}/pulls/{number}/comments"
+            payload: dict[str, str | int] = {"body": body, "in_reply_to": reply_to}
+        elif path is not None and line is not None:
+            endpoint = f"/repos/{repo}/pulls/{number}/comments"
+            payload = {
+                "body": body,
+                "commit_id": head_sha,
+                "path": path,
+                "line": line,
+                "side": "RIGHT",
+            }
+        else:
+            endpoint = f"/repos/{repo}/issues/{number}/comments"
+            payload = {"body": body}
+        response = self._client.post(endpoint, json=payload)
+        response.raise_for_status()
+        return str(response.json()["id"])
 
     def _get_ci_status(self, repo: str, head_sha: str) -> str | None:
         try:

@@ -7,7 +7,8 @@ import httpx
 import psycopg
 
 from pr_agent.config import Config
-from pr_agent.ports import CodeHost, JobQueue, Messenger, Reviewer, RuntimeStore
+from pr_agent.ports import CodeHost, DraftStore, JobQueue, Messenger, Reviewer, RuntimeStore
+from pr_agent.services.approval import ApprovalService
 from pr_agent.services.poll import PollService
 from pr_agent.services.summary import format_summary
 from pr_agent.services.work import WorkService
@@ -21,10 +22,12 @@ def run_loop(
     messenger: Messenger,
     state: RuntimeStore,
     queue: JobQueue,
+    drafts: DraftStore,
     reviewer: Reviewer,
 ) -> None:
     poller = PollService(host, state)
-    worker = WorkService(queue, reviewer, messenger)
+    worker = WorkService(queue, reviewer, messenger, drafts)
+    approval = ApprovalService(host, drafts, messenger, config.telegram_chat_id)
     zone = ZoneInfo(config.timezone)
     summary_hour, summary_minute = map(int, config.summary_time.split(":"))
     queue.reset_stuck()
@@ -41,7 +44,7 @@ def run_loop(
             next_poll = time.monotonic() + config.poll_seconds
 
         try:
-            _read_updates(messenger, state, host, config.telegram_chat_id)
+            _read_updates(messenger, state, host, config.telegram_chat_id, approval)
         except (httpx.HTTPError, psycopg.Error, PermissionError):
             logger.exception("Telegram update handling failed")
 
@@ -67,10 +70,23 @@ def run_loop(
 
 
 def _read_updates(
-    messenger: Messenger, state: RuntimeStore, host: CodeHost, allowed_chat_id: int
+    messenger: Messenger,
+    state: RuntimeStore,
+    host: CodeHost,
+    allowed_chat_id: int,
+    approval: ApprovalService,
 ) -> None:
     offset = state.telegram_offset()
     for update in messenger.updates(offset):
+        try:
+            if approval.handle_update(update):
+                offset = update.update_id + 1
+                state.set_telegram_offset(offset)
+                continue
+        except (httpx.HTTPError, psycopg.Error, PermissionError):
+            offset = update.update_id + 1
+            state.set_telegram_offset(offset)
+            raise
         words = update.text.strip().split(maxsplit=1)
         if (
             update.chat_id == allowed_chat_id

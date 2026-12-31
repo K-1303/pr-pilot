@@ -5,13 +5,14 @@ from typing import Any
 
 from langchain.tools import ToolRuntime, tool
 
-from pr_agent.ports import CodeHost, JobQueue
+from pr_agent.ports import CodeHost, DraftStore, JobQueue
 
 MAX_FOLLOW_UP_MINUTES = 10080
 MIN_FOLLOW_UP_MINUTES = 5
+MAX_DRAFT_CHARS = 3000
 
 
-def build_tools(host: CodeHost, queue: JobQueue) -> list[Any]:
+def build_tools(host: CodeHost, queue: JobQueue, drafts: DraftStore) -> list[Any]:
     @tool
     def get_pr(runtime: ToolRuntime[Any]) -> str:
         """Get the current pull request title, description, author, branches, and head SHA."""
@@ -59,7 +60,39 @@ def build_tools(host: CodeHost, queue: JobQueue) -> list[Any]:
         )
         return f"Follow-up scheduled for {run_at.isoformat()}."
 
-    return [get_pr, get_diff, get_comments, get_ci_status, schedule]
+    @tool
+    def propose_comment(
+        body: str,
+        runtime: ToolRuntime[Any],
+        path: str | None = None,
+        line: int | None = None,
+        reply_to: int | None = None,
+    ) -> str:
+        """Propose a PR comment or inline comment/reply for user approval; never posts to GitHub."""
+        body = body.strip()
+        if not body or len(body) > MAX_DRAFT_CHARS:
+            return f"Comment text must contain 1 to {MAX_DRAFT_CHARS} characters."
+        if (path is None) != (line is None):
+            return "Inline comments require both path and line."
+        if path is not None and len(path) > 300:
+            return "Inline comment path must not exceed 300 characters."
+        if line is not None and line < 1:
+            return "Inline comment line must be positive."
+        if reply_to is not None and reply_to < 1:
+            return "Reply target must be a positive GitHub review-comment ID."
+        if reply_to is not None and (path is not None or line is not None):
+            return "A reply cannot also specify an inline path or line."
+
+        ref = _thread_id(runtime)
+        pr = host.get_pr(ref)
+        if pr.state != "open":
+            return f"Cannot draft a comment for a {pr.state} pull request."
+        draft = drafts.create(ref, pr.head_sha, body, path, line, reply_to)
+        if draft.status == "posted":
+            return f"Draft {draft.id} was already posted; no duplicate was created."
+        return f"Draft {draft.id} saved for user approval. It has not been posted."
+
+    return [get_pr, get_diff, get_comments, get_ci_status, schedule, propose_comment]
 
 
 def _thread_id(runtime: ToolRuntime[Any]) -> str:

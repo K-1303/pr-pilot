@@ -1,6 +1,7 @@
 from pr_agent.adapters.agent.build import build_reviewer
 from pr_agent.adapters.github import GitHubAdapter
 from pr_agent.adapters.postgres.checkpointer import open_checkpointer
+from pr_agent.adapters.postgres.drafts import PostgresDraftStore
 from pr_agent.adapters.postgres.jobs import PostgresJobQueue
 from pr_agent.adapters.postgres.state import PostgresPRState
 from pr_agent.adapters.telegram import TelegramAdapter
@@ -26,6 +27,7 @@ def run(config: Config) -> None:
     host, messenger = build_adapters(config)
     state = PostgresPRState(config.database_url)
     queue = PostgresJobQueue(config.database_url)
+    drafts = PostgresDraftStore(config.database_url)
     with open_checkpointer(config.database_url) as checkpointer:
-        reviewer = build_reviewer(config, host, queue, checkpointer)
-        run_loop(config, host, messenger, state, queue, reviewer)
+        reviewer = build_reviewer(config, host, queue, drafts, checkpointer)
+        run_loop(config, host, messenger, state, queue, drafts, reviewer)

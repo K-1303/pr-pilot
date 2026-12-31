@@ -19,7 +19,7 @@ from langgraph.errors import GraphRecursionError
 
 from pr_agent.adapters.agent.tools import build_tools
 from pr_agent.config import Config
-from pr_agent.ports import CodeHost, JobQueue
+from pr_agent.ports import CodeHost, DraftStore, JobQueue
 from pr_agent.services.work import ReviewError
 
 _EXCLUDED_TOOLS = frozenset(
@@ -88,6 +88,7 @@ def build_reviewer(
     config: Config,
     host: CodeHost,
     queue: JobQueue,
+    drafts: DraftStore,
     checkpointer: Any,
 ) -> DeepAgentReviewer:
     _restrict_harness()
@@ -98,7 +99,7 @@ def build_reviewer(
         )
     agent = create_deep_agent(
         model=config.model,
-        tools=build_tools(host, queue),
+        tools=build_tools(host, queue, drafts),
         system_prompt=_review_instructions(),
         subagents=[],
         checkpointer=checkpointer,

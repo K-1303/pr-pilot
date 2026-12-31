@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import Literal
 
+DraftStatus = Literal["waiting", "posting", "posted", "rejected", "stale"]
+
 
 @dataclass(frozen=True)
 class PR:
@@ -30,6 +32,7 @@ class Comment:
     author: str
     body: str
     created_at: str
+    id: int | None = None
     path: str | None = None
     line: int | None = None
 
@@ -51,7 +54,26 @@ class Job:
 
 
 @dataclass(frozen=True)
+class Draft:
+    id: int
+    pr_ref: str
+    head_sha: str
+    body: str
+    final_body: str | None
+    path: str | None
+    line: int | None
+    reply_to: int | None
+    status: DraftStatus
+    message_id: int | None = None
+    external_id: str | None = None
+
+
+@dataclass(frozen=True)
 class Update:
     update_id: int
     chat_id: int
     text: str
+    message_id: int | None = None
+    reply_to_message_id: int | None = None
+    callback_data: str | None = None
+    callback_query_id: str | None = None
