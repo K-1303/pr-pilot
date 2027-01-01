@@ -1,10 +1,11 @@
 import logging
+from decimal import Decimal
 
 import httpx
 import psycopg
 
 from pr_agent.domain.models import Job
-from pr_agent.ports import DraftStore, JobQueue, MemoryContext, Messenger, Reviewer
+from pr_agent.ports import DraftStore, JobQueue, MemoryContext, Messenger, Reviewer, UsageStore
 from pr_agent.services.approval import format_draft
 
 logger = logging.getLogger(__name__)
@@ -22,14 +23,25 @@ class WorkService:
         messenger: Messenger,
         drafts: DraftStore,
         memory: MemoryContext,
+        usage_store: UsageStore | None = None,
+        monthly_budget_usd: Decimal | None = None,
     ) -> None:
         self._queue = queue
         self._reviewer = reviewer
         self._messenger = messenger
         self._drafts = drafts
         self._memory = memory
+        self._usage_store = usage_store
+        self._monthly_budget_usd = monthly_budget_usd
 
     def run_one(self) -> bool:
+        if (
+            self._usage_store is not None
+            and self._monthly_budget_usd is not None
+            and self._usage_store.monthly_spend() >= self._monthly_budget_usd
+        ):
+            logger.debug("Monthly estimated model budget reached; review jobs remain queued")
+            return False
         job = self._queue.claim(kind="pr_change")
         if job is None:
             job = self._queue.claim(kind="follow_up")

@@ -1,5 +1,7 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Protocol
+from uuid import UUID
 
 from pr_agent.domain.models import (
     PR,
@@ -11,6 +13,7 @@ from pr_agent.domain.models import (
     Lesson,
     LessonSource,
     PRDetails,
+    RuntimeStatus,
     Update,
 )
 
@@ -102,11 +105,26 @@ class MemoryRuntime(MemoryContext, Protocol):
     def run_one(self) -> bool: ...
 
 
+class UsageStore(Protocol):
+    def monthly_spend(self) -> Decimal: ...
+    def record_usage(
+        self,
+        run_id: UUID,
+        model_name: str,
+        input_tokens: int,
+        output_tokens: int,
+        estimated_cost_usd: Decimal,
+    ) -> None: ...
+
+
 class RuntimeState(Protocol):
     def telegram_offset(self) -> int: ...
     def set_telegram_offset(self, offset: int) -> None: ...
     def last_summary_date(self) -> str | None: ...
     def set_last_summary_date(self, date: str) -> None: ...
+    def is_paused(self) -> bool: ...
+    def set_paused(self, paused: bool) -> None: ...
+    def runtime_status(self) -> RuntimeStatus: ...
 
 
 class RuntimeStore(PRState, RuntimeState, Protocol):

@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +18,10 @@ from google.genai.errors import APIError as GoogleAPIError
 from langchain_core.exceptions import LangChainException
 from langgraph.errors import GraphRecursionError
 
+from pr_agent.adapters.agent.spend import EstimatedSpendCallback
 from pr_agent.adapters.agent.tools import build_tools
 from pr_agent.config import Config
-from pr_agent.ports import CodeHost, DraftStore, JobQueue
+from pr_agent.ports import CodeHost, DraftStore, JobQueue, UsageStore
 from pr_agent.services.work import ReviewError
 
 _EXCLUDED_TOOLS = frozenset(
@@ -40,18 +42,40 @@ _PROVIDERS = ("google_genai", "openai", "anthropic")
 
 
 class DeepAgentReviewer:
-    def __init__(self, agent: Any, max_steps: int) -> None:
+    def __init__(
+        self,
+        agent: Any,
+        max_steps: int,
+        usage_store: UsageStore | None = None,
+        monthly_budget_usd: Decimal = Decimal("20.00"),
+        input_cost_per_million_usd: Decimal = Decimal("1.00"),
+        output_cost_per_million_usd: Decimal = Decimal("5.00"),
+    ) -> None:
         self._agent = agent
         self._recursion_limit = max_steps * 2 + 1
+        self._usage_store = usage_store
+        self._monthly_budget_usd = monthly_budget_usd
+        self._input_cost_per_million_usd = input_cost_per_million_usd
+        self._output_cost_per_million_usd = output_cost_per_million_usd
 
     def run(self, thread_id: str, prompt: str) -> str:
         try:
+            invoke_config: dict[str, Any] = {
+                "configurable": {"thread_id": thread_id},
+                "recursion_limit": self._recursion_limit,
+            }
+            if self._usage_store is not None:
+                invoke_config["callbacks"] = [
+                    EstimatedSpendCallback(
+                        self._usage_store,
+                        self._monthly_budget_usd,
+                        self._input_cost_per_million_usd,
+                        self._output_cost_per_million_usd,
+                    )
+                ]
             result = self._agent.invoke(
                 {"messages": [{"role": "user", "content": prompt}]},
-                config={
-                    "configurable": {"thread_id": thread_id},
-                    "recursion_limit": self._recursion_limit,
-                },
+                config=invoke_config,
             )
         except (
             anthropic.APIError,
@@ -90,6 +114,7 @@ def build_reviewer(
     queue: JobQueue,
     drafts: DraftStore,
     checkpointer: Any,
+    usage_store: UsageStore,
 ) -> DeepAgentReviewer:
     _restrict_harness()
     if config.model_api_key:
@@ -104,7 +129,14 @@ def build_reviewer(
         subagents=[],
         checkpointer=checkpointer,
     )
-    return DeepAgentReviewer(agent, config.max_steps)
+    return DeepAgentReviewer(
+        agent,
+        config.max_steps,
+        usage_store,
+        config.monthly_model_budget_usd,
+        config.model_input_cost_per_million_usd,
+        config.model_output_cost_per_million_usd,
+    )
 
 
 def _restrict_harness() -> None:

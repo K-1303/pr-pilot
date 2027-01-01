@@ -10,6 +10,7 @@ from pr_agent.domain.models import (
     DraftFeedback,
     DraftStatus,
     PRDetails,
+    RuntimeStatus,
     Update,
 )
 from pr_agent.runtime.loop import _read_updates
@@ -158,6 +159,7 @@ class FakeMessenger:
 class FakeRuntimeState:
     def __init__(self) -> None:
         self.offset = 0
+        self.paused = False
 
     def telegram_offset(self) -> int:
         return self.offset
@@ -174,6 +176,15 @@ class FakeRuntimeState:
     def sync(self, prs: list[PR]) -> int:
         del prs
         return 0
+
+    def is_paused(self) -> bool:
+        return self.paused
+
+    def set_paused(self, paused: bool) -> None:
+        self.paused = paused
+
+    def runtime_status(self) -> RuntimeStatus:
+        return RuntimeStatus(self.paused, pending_jobs=0, waiting_drafts=0)
 
 
 class FakeMemoryRuntime:
@@ -382,6 +393,40 @@ def test_failed_callback_is_consumed_instead_of_replayed(monkeypatch: pytest.Mon
 
     assert state.offset == 9
     assert store.draft.status == "waiting"
+
+
+def test_paused_agent_does_not_apply_draft_approval() -> None:
+    host = FakeHost()
+    store = FakeDraftStore(_draft())
+    messenger = FakeMessenger()
+    messenger.incoming = [
+        Update(
+            8,
+            7,
+            "",
+            message_id=53,
+            callback_data="draft:approve:14",
+            callback_query_id="paused-query",
+        )
+    ]
+    state = FakeRuntimeState()
+    state.set_paused(True)
+
+    _read_updates(
+        messenger,
+        state,
+        host,
+        7,
+        ApprovalService(host, store, messenger, 7),
+        FakeMemoryRuntime(),
+    )
+
+    assert host.posts == []
+    assert store.draft.status == "waiting"
+    assert messenger.callbacks == [
+        ("paused-query", "PR agent is paused. Resume before deciding this draft.")
+    ]
+    assert state.offset == 9
 
 
 def test_memory_commands_are_handled_only_in_the_allowed_chat() -> None:

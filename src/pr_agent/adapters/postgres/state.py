@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import psycopg
 from psycopg.types.json import Jsonb
 
-from pr_agent.domain.models import PR
+from pr_agent.domain.models import PR, RuntimeStatus
 from pr_agent.domain.rules import detect_changes
 
 
@@ -87,7 +87,38 @@ class PostgresPRState:
     def set_last_summary_date(self, date: str) -> None:
         self._set_value("last_summary_date", date)
 
-    def _set_value(self, key: str, value: str | int) -> None:
+    def is_paused(self) -> bool:
+        with psycopg.connect(self._database_url) as connection:
+            row = connection.execute(
+                "SELECT value = 'true'::jsonb FROM kv WHERE key = 'paused'"
+            ).fetchone()
+        return bool(row and row[0])
+
+    def set_paused(self, paused: bool) -> None:
+        self._set_value("paused", paused)
+
+    def runtime_status(self) -> RuntimeStatus:
+        with psycopg.connect(self._database_url) as connection:
+            row = connection.execute(
+                """
+                SELECT
+                  COALESCE(
+                    (SELECT value = 'true'::jsonb FROM kv WHERE key = 'paused'),
+                    false
+                  ),
+                  (SELECT count(*) FROM jobs WHERE status = 'pending'),
+                  (SELECT count(*) FROM drafts WHERE status = 'waiting')
+                """
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("Could not read runtime status")
+        return RuntimeStatus(
+            paused=bool(row[0]),
+            pending_jobs=int(row[1]),
+            waiting_drafts=int(row[2]),
+        )
+
+    def _set_value(self, key: str, value: str | int | bool) -> None:
         with psycopg.connect(self._database_url) as connection:
             connection.execute(
                 """

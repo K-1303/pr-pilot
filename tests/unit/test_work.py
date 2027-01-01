@@ -1,4 +1,6 @@
 from datetime import datetime
+from decimal import Decimal
+from uuid import UUID
 
 from pr_agent.domain.models import Draft, DraftFeedback, DraftStatus, Job, Update
 from pr_agent.services.work import ReviewError, WorkService
@@ -143,6 +145,24 @@ class FakeMemoryContext:
         return self.content
 
 
+class FakeUsageStore:
+    def __init__(self, spend: Decimal) -> None:
+        self.spend = spend
+
+    def monthly_spend(self) -> Decimal:
+        return self.spend
+
+    def record_usage(
+        self,
+        run_id: UUID,
+        model_name: str,
+        input_tokens: int,
+        output_tokens: int,
+        estimated_cost_usd: Decimal,
+    ) -> None:
+        del run_id, model_name, input_tokens, output_tokens, estimated_cost_usd
+
+
 def test_work_reviews_pr_on_its_thread_and_sends_report() -> None:
     job = Job(7, "pr_change", "owner/repo#12", {"kind": "commits", "detail": "abc"}, 0)
     queue = FakeQueue(job)
@@ -158,6 +178,26 @@ def test_work_reviews_pr_on_its_thread_and_sends_report() -> None:
     assert messenger.messages == ["PR review: owner/repo#12\n\nNo actionable findings."]
     assert queue.completed == [7]
     assert queue.retried == []
+
+
+def test_budget_limit_leaves_review_job_queued() -> None:
+    job = Job(12, "pr_change", "owner/repo#12", {"kind": "opened", "detail": "sha"}, 0)
+    queue = FakeQueue(job)
+    reviewer = FakeReviewer("Must not run")
+
+    assert not WorkService(
+        queue,
+        reviewer,
+        FakeMessenger(),
+        FakeDraftStore(),
+        FakeMemoryContext(),
+        FakeUsageStore(Decimal(20)),
+        Decimal(20),
+    ).run_one()
+
+    assert queue.claimed == []
+    assert queue.job == job
+    assert reviewer.calls == []
 
 
 def test_comment_event_on_authored_pr_prompts_for_threaded_replies() -> None:

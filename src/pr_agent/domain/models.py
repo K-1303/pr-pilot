@@ -56,6 +56,13 @@ class Job:
 
 
 @dataclass(frozen=True)
+class RuntimeStatus:
+    paused: bool
+    pending_jobs: int
+    waiting_drafts: int
+
+
+@dataclass(frozen=True)
 class Draft:
     id: int
     pr_ref: str

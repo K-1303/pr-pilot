@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -21,6 +23,9 @@ class Config(BaseSettings):
     timezone: str = "UTC"
     max_steps: int = Field(default=20, gt=0)
     max_diff_chars: int = Field(default=30000, gt=0)
+    monthly_model_budget_usd: Decimal = Field(default=Decimal("20.00"), gt=0)
+    model_input_cost_per_million_usd: Decimal = Field(default=Decimal("1.00"), ge=0)
+    model_output_cost_per_million_usd: Decimal = Field(default=Decimal("5.00"), ge=0)
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 

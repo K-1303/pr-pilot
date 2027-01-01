@@ -24,6 +24,7 @@ invariants.
 - Stores learned review guidance in Postgres. Rejections create a generic caution; edited and
   approved drafts teach a wording preference. Historical inline review comments can be imported
   as style examples.
+- Estimates model usage costs and leaves new review jobs queued when the monthly budget is reached.
 
 It does not approve or merge PRs, push code, execute repository code, or automatically publish
 comments. Replies to ordinary PR Conversation comments are not threaded; the reply workflow is
@@ -62,6 +63,19 @@ docker compose up -d postgres
 
 The example `.env` database URL matches the credentials and port in `docker-compose.yml`. For
 another database, set `DATABASE_URL` to its connection URL.
+
+To run the application and database in Docker, create `.env` as above and run:
+
+```bash
+docker compose up --build -d
+```
+
+The app container applies migrations on startup and restarts unless stopped. Back up the local
+Postgres volume before upgrades or periodically:
+
+```bash
+docker compose exec -T postgres pg_dump -U pr_agent -d pr_agent > pr-agent-backup.sql
+```
 
 Choose a model with `MODEL` in `provider:model` form:
 
@@ -108,8 +122,12 @@ Telegram commands:
 | `/summary` | Send a PR summary |
 | `/memories` | List saved review lessons |
 | `/forget <lesson_id>` | Remove one saved lesson |
+| `/pause` | Stop polling and background jobs |
+| `/resume` | Resume polling and background jobs |
+| `/status` | Show pause state, queued jobs, waiting drafts, and estimated monthly spend |
 
-Only updates from the configured `TELEGRAM_CHAT_ID` are processed.
+Only updates from the configured `TELEGRAM_CHAT_ID` are processed. While paused, draft approval
+buttons do not publish or reject; resume the agent, then press the button again.
 
 ## Configuration
 
@@ -130,6 +148,15 @@ All settings are read from `.env` or the process environment. Defaults are shown
 | `TIMEZONE` | `UTC` | Time zone used for the daily schedule |
 | `MAX_STEPS` | `20` | Maximum agent steps |
 | `MAX_DIFF_CHARS` | `30000` | Maximum diff characters passed to review |
+| `MONTHLY_MODEL_BUDGET_USD` | `20` | Estimated monthly LLM budget; new reviews wait at this amount |
+| `MODEL_INPUT_COST_PER_MILLION_USD` | `1.00` | Estimated input-token price used by the budget tracker |
+| `MODEL_OUTPUT_COST_PER_MILLION_USD` | `5.00` | Estimated output-token price used by the budget tracker |
+
+Spend is estimated from provider-reported token usage and the configured prices, not from an exact
+billing meter. Update the rates for your selected model/provider. A review already in progress may
+finish after crossing the budget, so this is not a provider-enforced hard cap; use the provider's
+billing controls for that. If token usage is unavailable or a model call fails without usage data,
+the tracker counts the full monthly budget to avoid silently undercounting.
 
 ## Memory and feedback
 

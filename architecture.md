@@ -29,6 +29,7 @@ flowchart LR
         DRAFTS[(Comment drafts and decisions)]
         LESSONS[(Learned memories)]
         CHECKPOINTS[(Per-PR agent checkpoints)]
+        USAGE[(Estimated model usage)]
     end
 
     GH -->|poll PRs, comments, CI, diffs| POLL
@@ -39,6 +40,7 @@ flowchart LR
     WORK --> REVIEW
     REVIEW <-->|same PR thread| CHECKPOINTS
     REVIEW --> LLM
+    REVIEW --> USAGE
     REVIEW --> TOOLS
     TOOLS -->|read PR context| GH
     TOOLS -->|save proposal only| DRAFTS
@@ -73,6 +75,7 @@ cannot publish comments directly. Telegram approval is required before `Approval
 | `adapters/github.py` | Finds authored, review-requested, and already-reviewed PRs; reads context; posts approved comments. |
 | `adapters/postgres/state.py` | Compares current PR state with prior state and transactionally queues deduplicated change jobs. |
 | `adapters/postgres/jobs.py` | Claims jobs, retries failures up to three attempts, and recovers stuck jobs on startup. |
+| `adapters/agent/spend.py` and `adapters/postgres/usage.py` | Estimate token costs and gate new reviews at the monthly budget. |
 | `services/work.py` | Runs queued reviews, adds saved memory guidance, sends reports, and delivers draft cards to Telegram. |
 | `adapters/agent/build.py` | Builds the Deep Agent with a Postgres checkpointer, limited tools, and configured model. |
 | `adapters/agent/tools.py` | Exposes PR reads, follow-up scheduling, and draft creation; it does not expose a GitHub write operation. |
@@ -125,7 +128,9 @@ comments do not support the same threaded reply operation in this implementation
    from PRs it reviewed. It imports examples for style guidance; it does not detect GitHub UI
    edits to already-posted comments.
 
-Telegram commands: `/summary`, `/memories`, and `/forget <lesson_id>`.
+Telegram commands: `/summary`, `/memories`, `/forget <lesson_id>`, `/pause`, `/resume`, and
+`/status`. Pause stops polling, summaries, learning, and review jobs; draft approval callbacks are
+held until the user resumes and presses the button again.
 
 ## Persistence
 
@@ -136,6 +141,7 @@ Telegram commands: `/summary`, `/memories`, and `/forget <lesson_id>`.
 | Comment proposal lifecycle and feedback | `drafts` |
 | Shared review guidance | `memories` |
 | Resumable agent conversation per PR | LangGraph Postgres checkpointer |
+| Model token usage and estimated cost | `model_usage` |
 
 SQL migrations live in `migrations/` and are applied with `uv run pr-agent migrate`.
 
@@ -157,5 +163,7 @@ SQL migrations live in `migrations/` and are applied with `uv run pr-agent migra
   implemented.
 - Rejections do not collect a reason; the learned rule is generic. GitHub UI edits to posted
   comments are not detected as learning feedback.
-- Tracing/evals, pause/resume/status commands, spend limits, and deployment hardening remain
-  future work.
+- The spend guard uses configured token prices and is an estimate, not a provider-enforced hard
+  cap; a review already running may overshoot. Tracing/evals, measured deployment memory, and
+  automated database backups remain future work. LangSmith tracing is not enabled by default
+  because traces can contain private PR content.
