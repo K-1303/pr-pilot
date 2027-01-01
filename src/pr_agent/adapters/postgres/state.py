@@ -54,7 +54,13 @@ class PostgresPRState:
                         """,
                         (
                             pr.ref,
-                            Jsonb({"kind": change.kind, "detail": change.detail}),
+                            Jsonb(
+                                {
+                                    "kind": change.kind,
+                                    "detail": change.detail,
+                                    "role": pr.role,
+                                }
+                            ),
                             f"pr:{change.pr_ref}:{change.kind}:{change.detail}",
                         ),
                     )

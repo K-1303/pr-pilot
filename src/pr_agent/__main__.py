@@ -2,7 +2,7 @@ import argparse
 import logging
 
 from pr_agent.adapters.postgres.migrate import migrate
-from pr_agent.bootstrap import build_adapters, poll_once, run
+from pr_agent.bootstrap import build_adapters, poll_once, run, seed_memories
 from pr_agent.config import Config, DatabaseConfig
 from pr_agent.services.summary import format_summary
 
@@ -18,6 +18,7 @@ def main() -> None:
     subcommands.add_parser("summary")
     subcommands.add_parser("poll")
     subcommands.add_parser("run")
+    subcommands.add_parser("seed-memories")
     args = parser.parse_args()
 
     if args.command == "migrate":
@@ -26,6 +27,11 @@ def main() -> None:
         return
 
     config = Config.model_validate({})
+    if args.command == "seed-memories":
+        count = seed_memories(config)
+        logger.info("Seeded %d lessons from past review comments", count)
+        return
+
     host, messenger = build_adapters(config)
     if args.command == "summary":
         messenger.send(format_summary(host.list_prs()))

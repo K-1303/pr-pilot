@@ -84,6 +84,12 @@ class GitHubAdapter:
             state=self._state(detail),
         )
 
+    def get_viewer_login(self) -> str:
+        login = self._get_json("/user").get("login")
+        if not isinstance(login, str) or not login:
+            raise TypeError("GitHub authenticated-user response omitted login")
+        return login
+
     def get_diff(self, ref: str) -> str:
         repo, number = self._parse_ref(ref)
         response = self._request(
@@ -113,6 +119,11 @@ class GitHubAdapter:
                         id=int(item["id"]) if item.get("id") is not None else None,
                         path=item.get("path"),
                         line=item.get("line") or item.get("original_line"),
+                        in_reply_to_id=(
+                            int(item["in_reply_to_id"])
+                            if item.get("in_reply_to_id") is not None
+                            else None
+                        ),
                     )
                 )
         return sorted(comments, key=lambda comment: comment.created_at)[-100:]
@@ -150,8 +161,8 @@ class GitHubAdapter:
     ) -> str:
         repo, number = self._parse_ref(ref)
         if reply_to is not None:
-            endpoint = f"/repos/{repo}/pulls/{number}/comments"
-            payload: dict[str, str | int] = {"body": body, "in_reply_to": reply_to}
+            endpoint = f"/repos/{repo}/pulls/{number}/comments/{reply_to}/replies"
+            payload: dict[str, str | int] = {"body": body}
         elif path is not None and line is not None:
             endpoint = f"/repos/{repo}/pulls/{number}/comments"
             payload = {

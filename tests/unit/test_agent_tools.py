@@ -1,10 +1,13 @@
 from datetime import datetime
 
-from pr_agent.adapters.agent.tools import build_tools
-from pr_agent.domain.models import PR, Comment, Draft, DraftStatus, Job, PRDetails
+from pr_agent.adapters.agent.tools import _reply_target_error, build_tools
+from pr_agent.domain.models import PR, Comment, Draft, DraftFeedback, DraftStatus, Job, PRDetails
 
 
 class FakeHost:
+    def __init__(self) -> None:
+        self.comments: list[Comment] = []
+
     def list_prs(self) -> list[PR]:
         return []
 
@@ -15,7 +18,11 @@ class FakeHost:
         raise AssertionError(ref)
 
     def get_comments(self, ref: str) -> list[Comment]:
-        raise AssertionError(ref)
+        del ref
+        return self.comments
+
+    def get_viewer_login(self) -> str:
+        return "test-user"
 
     def get_ci_status(self, ref: str) -> str | None:
         raise AssertionError(ref)
@@ -106,6 +113,12 @@ class FakeDraftStore:
         del draft_id, from_status, to_status, external_id
         return False
 
+    def feedback_candidates(self) -> list[DraftFeedback]:
+        return []
+
+    def mark_feedback_learned(self, draft_id: int) -> None:
+        del draft_id
+
 
 def test_agent_tools_expose_only_review_reads_and_follow_up() -> None:
     tools = build_tools(FakeHost(), FakeQueue(), FakeDraftStore())
@@ -123,3 +136,18 @@ def test_agent_tools_expose_only_review_reads_and_follow_up() -> None:
     assert "thread_id" not in tools[-2].args
     assert "runtime" not in tools[-2].args
     assert set(tools[-1].args) == {"body", "path", "line", "reply_to"}
+
+
+def test_reply_target_rejects_agent_comments_and_allows_other_reviewers() -> None:
+    host = FakeHost()
+    host.comments = [
+        Comment("test-user", "Agent comment", "2027-01-01", 11, "src/main.go", 40),
+        Comment("reviewer", "Reviewer comment", "2027-01-01", 12, "src/main.go", 41),
+        Comment("reviewer", "Reply to my comment", "2027-01-01", 13, "src/main.go", 42, 11),
+        Comment("test-user", "My reply", "2027-01-01", 14, "src/main.go", 42, 11),
+    ]
+
+    assert "Cannot reply" in (_reply_target_error(host, "owner/repo#1", 11) or "")
+    assert _reply_target_error(host, "owner/repo#1", 12) is None
+    assert _reply_target_error(host, "owner/repo#1", 13) is None
+    assert "Cannot reply" in (_reply_target_error(host, "owner/repo#1", 14) or "")

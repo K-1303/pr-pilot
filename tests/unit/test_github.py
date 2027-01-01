@@ -31,6 +31,8 @@ class FakeClient:
     def get(
         self, path: str, params: dict[str, object], headers: dict[str, str] | None = None
     ) -> FakeResponse:
+        if path == "/user":
+            return FakeResponse({"login": "test-user"})
         if path == "/search/issues":
             query = str(params["q"])
             if "author:@me" in query:
@@ -57,6 +59,36 @@ class FakeClient:
             return FakeResponse({"check_runs": [{"status": "completed", "conclusion": "success"}]})
         if path.endswith("/status"):
             return FakeResponse({"state": "success", "statuses": []})
+        if path.endswith("/issues/12/comments") and params.get("page") == 1:
+            return FakeResponse(
+                [
+                    {
+                        "id": 321,
+                        "body": "Conversation comment <!-- pr-agent-draft:4 -->",
+                        "created_at": "2026-12-31T10:00:00Z",
+                    }
+                ]
+            )
+        if path.endswith("/pulls/12/comments") and params.get("page") == 1:
+            return FakeResponse(
+                [
+                    {
+                        "id": 456,
+                        "body": "Review comment",
+                        "created_at": "2026-12-31T10:01:00Z",
+                        "path": "src/app.py",
+                        "line": 8,
+                    },
+                    {
+                        "id": 457,
+                        "body": "Thread reply",
+                        "created_at": "2026-12-31T10:02:00Z",
+                        "path": "src/app.py",
+                        "line": 8,
+                        "in_reply_to_id": 456,
+                    },
+                ]
+            )
         if "comments" in path and params.get("page") == 1:
             return FakeResponse([{"id": 321, "body": "<!-- pr-agent-draft:4 -->"}])
         return FakeResponse([])
@@ -75,6 +107,13 @@ def test_list_prs_uses_current_head_and_ci_status() -> None:
     assert prs == [
         PR(ref="owner/repo#12", role="author", head_sha="abc", state="open", ci_status="success")
     ]
+
+
+def test_get_viewer_login_reads_authenticated_account() -> None:
+    adapter = GitHubAdapter("token", ["owner/repo"])
+    adapter._client = FakeClient()  # type: ignore[assignment]
+
+    assert adapter.get_viewer_login() == "test-user"
 
 
 def test_diff_is_truncated_and_unconfigured_refs_are_rejected() -> None:
@@ -120,15 +159,19 @@ def test_comments_support_general_inline_and_review_reply_endpoints() -> None:
                 "side": "RIGHT",
             },
         ),
-        ("/repos/owner/repo/pulls/12/comments", {"body": "reply", "in_reply_to": 456}),
+        ("/repos/owner/repo/pulls/12/comments/456/replies", {"body": "reply"}),
     ]
     assert adapter.find_comment_by_marker("owner/repo#12", "<!-- pr-agent-draft:4 -->") == "321"
 
 
-def test_comments_include_github_ids_for_reply_drafts() -> None:
+def test_comments_include_replyable_review_comment_ids_and_thread_state() -> None:
     adapter = GitHubAdapter("token", ["owner/repo"])
     adapter._client = FakeClient()  # type: ignore[assignment]
 
     comments = adapter.get_comments("owner/repo#12")
 
-    assert comments[0].id == 321
+    assert [(comment.id, comment.path, comment.in_reply_to_id) for comment in comments] == [
+        (321, None, None),
+        (456, "src/app.py", None),
+        (457, "src/app.py", 456),
+    ]

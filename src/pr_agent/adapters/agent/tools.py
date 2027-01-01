@@ -28,7 +28,13 @@ def build_tools(host: CodeHost, queue: JobQueue, drafts: DraftStore) -> list[Any
     def get_comments(runtime: ToolRuntime[Any]) -> str:
         """Get recent conversation and inline review comments for the current pull request."""
         comments = host.get_comments(_thread_id(runtime))
-        value = json.dumps([asdict(comment) for comment in comments], ensure_ascii=False)
+        value = json.dumps(
+            {
+                "authenticated_github_user": host.get_viewer_login(),
+                "comments": [asdict(comment) for comment in comments],
+            },
+            ensure_ascii=False,
+        )
         if len(value) > 20000:
             omitted = len(value) - 20000
             value = f"{value[:20000]}\n[Comments truncated; {omitted} characters omitted.]"
@@ -87,6 +93,10 @@ def build_tools(host: CodeHost, queue: JobQueue, drafts: DraftStore) -> list[Any
         pr = host.get_pr(ref)
         if pr.state != "open":
             return f"Cannot draft a comment for a {pr.state} pull request."
+        if reply_to is not None:
+            error = _reply_target_error(host, ref, reply_to)
+            if error is not None:
+                return error
         draft = drafts.create(ref, pr.head_sha, body, path, line, reply_to)
         if draft.status == "posted":
             return f"Draft {draft.id} was already posted; no duplicate was created."
@@ -99,6 +109,15 @@ def _thread_id(runtime: ToolRuntime[Any]) -> str:
     if runtime.execution_info is None or not runtime.execution_info.thread_id:
         raise ValueError("PR review tool requires a thread ID")
     return runtime.execution_info.thread_id
+
+
+def _reply_target_error(host: CodeHost, ref: str, reply_to: int) -> str | None:
+    target = next((comment for comment in host.get_comments(ref) if comment.id == reply_to), None)
+    if target is None or target.path is None:
+        return "Replies must target an inline review comment or its thread reply from get_comments."
+    if target.author.casefold() == host.get_viewer_login().casefold():
+        return "Cannot reply to a comment authored by the authenticated GitHub account."
+    return None
 
 
 def _untrusted(value: str) -> str:

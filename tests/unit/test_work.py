@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pr_agent.domain.models import Draft, DraftStatus, Job, Update
+from pr_agent.domain.models import Draft, DraftFeedback, DraftStatus, Job, Update
 from pr_agent.services.work import ReviewError, WorkService
 
 
@@ -91,6 +91,12 @@ class FakeDraftStore:
         del draft_id, from_status, to_status, external_id
         return False
 
+    def feedback_candidates(self) -> list[DraftFeedback]:
+        return []
+
+    def mark_feedback_learned(self, draft_id: int) -> None:
+        del draft_id
+
 
 class FakeReviewer:
     def __init__(self, result: str | Exception) -> None:
@@ -115,9 +121,6 @@ class FakeMessenger:
         del text, draft_id
         return 1
 
-    def edit_draft(self, message_id: int, text: str, draft_id: int) -> None:
-        del message_id, text, draft_id
-
     def finish_draft(self, message_id: int, text: str) -> None:
         del message_id, text
 
@@ -132,13 +135,23 @@ class FakeMessenger:
         return []
 
 
+class FakeMemoryContext:
+    def __init__(self, content: str = "") -> None:
+        self.content = content
+
+    def prompt_context(self) -> str:
+        return self.content
+
+
 def test_work_reviews_pr_on_its_thread_and_sends_report() -> None:
     job = Job(7, "pr_change", "owner/repo#12", {"kind": "commits", "detail": "abc"}, 0)
     queue = FakeQueue(job)
     reviewer = FakeReviewer("No actionable findings.")
     messenger = FakeMessenger()
 
-    assert WorkService(queue, reviewer, messenger, FakeDraftStore()).run_one()
+    assert WorkService(
+        queue, reviewer, messenger, FakeDraftStore(), FakeMemoryContext()
+    ).run_one()
 
     assert reviewer.calls[0][0] == job.thread_id
     assert "commits" in reviewer.calls[0][1]
@@ -147,13 +160,52 @@ def test_work_reviews_pr_on_its_thread_and_sends_report() -> None:
     assert queue.retried == []
 
 
+def test_comment_event_on_authored_pr_prompts_for_threaded_replies() -> None:
+    job = Job(
+        10,
+        "pr_change",
+        "owner/repo#12",
+        {"kind": "comment", "detail": "2026-12-31T10:01:00Z", "role": "author"},
+        0,
+    )
+
+    prompt = WorkService._prompt(job)
+
+    assert "new reply from another user is eligible" in prompt
+    assert "even when the thread root was written" in prompt
+    assert "new other user's comment ID" in prompt
+    assert "propose_comment(reply_to=ID)" in prompt
+    assert "Never reply to a new comment authored by the authenticated GitHub account" in prompt
+    assert "general conversation comments" in prompt
+
+
+def test_work_adds_saved_memory_context_to_review_prompt() -> None:
+    job = Job(11, "pr_change", "owner/repo#12", {"kind": "opened", "detail": "sha"}, 0)
+    reviewer = FakeReviewer("No findings.")
+    queue = FakeQueue(job)
+
+    WorkService(
+        queue,
+        reviewer,
+        FakeMessenger(),
+        FakeDraftStore(),
+        FakeMemoryContext("## Lessons\n- Prefer concise comments."),
+    ).run_one()
+
+    assert "Prefer concise comments." in reviewer.calls[0][1]
+
+
 def test_review_failure_retries_without_sending_a_report() -> None:
     job = Job(8, "pr_change", "owner/repo#12", {"kind": "opened", "detail": "abc"}, 1)
     queue = FakeQueue(job)
     messenger = FakeMessenger()
 
     assert WorkService(
-        queue, FakeReviewer(ReviewError("model unavailable")), messenger, FakeDraftStore()
+        queue,
+        FakeReviewer(ReviewError("model unavailable")),
+        messenger,
+        FakeDraftStore(),
+        FakeMemoryContext(),
     ).run_one()
 
     assert messenger.messages == []
@@ -178,7 +230,9 @@ def test_work_sends_approval_card_for_agent_proposed_draft() -> None:
     drafts = FakeDraftStore([draft])
     messenger = FakeMessenger()
 
-    assert WorkService(queue, FakeReviewer("One finding."), messenger, drafts).run_one()
+    assert WorkService(
+        queue, FakeReviewer("One finding."), messenger, drafts, FakeMemoryContext()
+    ).run_one()
 
     assert len(messenger.messages) == 1
     assert drafts.notified == [14]

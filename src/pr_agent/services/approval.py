@@ -89,6 +89,59 @@ class ApprovalService:
             )
             return
 
+        if draft.reply_to is not None:
+            try:
+                target = next(
+                    (
+                        comment
+                        for comment in self._host.get_comments(draft.pr_ref)
+                        if comment.id == draft.reply_to
+                    ),
+                    None,
+                )
+                viewer = self._host.get_viewer_login()
+            except httpx.HTTPError:
+                logger.exception("Could not verify reply target for draft %d", draft.id)
+                self._answer_callback(
+                    callback_id,
+                    "Could not verify the reply target; draft is still waiting for approval.",
+                    draft.id,
+                )
+                return
+            if (
+                target is None
+                or target.path is None
+                or target.author.casefold() == viewer.casefold()
+            ):
+                self._drafts.transition(draft.id, draft.status, "stale")
+                self._answer_callback(
+                    callback_id,
+                    "Reply target is not eligible; draft marked stale.",
+                    draft.id,
+                )
+                self._finish_draft(
+                    draft.message_id or 0,
+                    f"Draft #{draft.id} was not posted because its reply target is not eligible.",
+                    draft.id,
+                )
+                return
+            reply_to = target.in_reply_to_id or target.id
+            if reply_to is None:
+                self._drafts.transition(draft.id, draft.status, "stale")
+                self._answer_callback(
+                    callback_id,
+                    "Reply target is not eligible; draft marked stale.",
+                    draft.id,
+                )
+                self._finish_draft(
+                    draft.message_id or 0,
+                    f"Draft #{draft.id} was not posted because its reply target is not eligible.",
+                    draft.id,
+                )
+                return
+        else:
+            reply_to = None
+
         posting = self._drafts.start_posting(draft.id)
         if posting is None:
             latest = self._drafts.get(draft.id)
@@ -110,7 +163,7 @@ class ApprovalService:
                     posting.head_sha,
                     posting.path,
                     posting.line,
-                    posting.reply_to,
+                    reply_to,
                 )
         except httpx.HTTPError:
             self._drafts.transition(posting.id, "posting", "waiting")
@@ -174,11 +227,14 @@ class ApprovalService:
         if draft.status != "waiting" or not self._drafts.edit_waiting(draft.id, body):
             self._messenger.send(f"Draft #{draft.id} is no longer editable.")
             return True
-        self._messenger.edit_draft(
-            draft.message_id or 0,
-            format_draft(draft, body),
-            draft.id,
-        )
+        message_id = self._messenger.send_draft(format_draft(draft, body), draft.id)
+        self._drafts.set_message_id(draft.id, message_id)
+        if draft.message_id is not None:
+            self._finish_draft(
+                draft.message_id,
+                f"Draft #{draft.id} was updated. Use the newer approval card.",
+                draft.id,
+            )
         return True
 
 

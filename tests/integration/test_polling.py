@@ -27,6 +27,7 @@ def test_poll_persists_dedupes_and_retries_with_a_limit() -> None:
 
         job = queue.claim(kind="pr_change", thread_id=ref)
         assert job is not None
+        assert job.payload["role"] == "author"
         for attempt in range(1, 4):
             assert job.attempts == attempt
             queue.retry(job)

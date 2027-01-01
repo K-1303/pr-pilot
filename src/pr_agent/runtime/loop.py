@@ -7,7 +7,15 @@ import httpx
 import psycopg
 
 from pr_agent.config import Config
-from pr_agent.ports import CodeHost, DraftStore, JobQueue, Messenger, Reviewer, RuntimeStore
+from pr_agent.ports import (
+    CodeHost,
+    DraftStore,
+    JobQueue,
+    MemoryRuntime,
+    Messenger,
+    Reviewer,
+    RuntimeStore,
+)
 from pr_agent.services.approval import ApprovalService
 from pr_agent.services.poll import PollService
 from pr_agent.services.summary import format_summary
@@ -23,10 +31,11 @@ def run_loop(
     state: RuntimeStore,
     queue: JobQueue,
     drafts: DraftStore,
+    memory: MemoryRuntime,
     reviewer: Reviewer,
 ) -> None:
     poller = PollService(host, state)
-    worker = WorkService(queue, reviewer, messenger, drafts)
+    worker = WorkService(queue, reviewer, messenger, drafts, memory)
     approval = ApprovalService(host, drafts, messenger, config.telegram_chat_id)
     zone = ZoneInfo(config.timezone)
     summary_hour, summary_minute = map(int, config.summary_time.split(":"))
@@ -44,7 +53,7 @@ def run_loop(
             next_poll = time.monotonic() + config.poll_seconds
 
         try:
-            _read_updates(messenger, state, host, config.telegram_chat_id, approval)
+            _read_updates(messenger, state, host, config.telegram_chat_id, approval, memory)
         except (httpx.HTTPError, psycopg.Error, PermissionError):
             logger.exception("Telegram update handling failed")
 
@@ -53,6 +62,7 @@ def run_loop(
             try:
                 if state.last_summary_date() != date:
                     queue.enqueue("summary", "daily", {"date": date}, f"summary:{date}")
+                    queue.enqueue("learn", "memory", {"date": date}, f"learn:{date}")
                     state.set_last_summary_date(date)
             except psycopg.Error:
                 logger.exception("Could not schedule daily summary")
@@ -61,6 +71,11 @@ def run_loop(
             _send_one_summary(queue, messenger, host)
         except psycopg.Error:
             logger.exception("Daily summary job failed")
+
+        try:
+            memory.run_one()
+        except psycopg.Error:
+            logger.exception("Could not process memory learning job")
 
         try:
             worker.run_one()
@@ -75,6 +90,7 @@ def _read_updates(
     host: CodeHost,
     allowed_chat_id: int,
     approval: ApprovalService,
+    memory: MemoryRuntime,
 ) -> None:
     offset = state.telegram_offset()
     for update in messenger.updates(offset):
@@ -87,6 +103,13 @@ def _read_updates(
             offset = update.update_id + 1
             state.set_telegram_offset(offset)
             raise
+        if update.chat_id == allowed_chat_id:
+            response = memory.handle_command(update.text)
+            if response is not None:
+                messenger.send(response)
+                offset = update.update_id + 1
+                state.set_telegram_offset(offset)
+                continue
         words = update.text.strip().split(maxsplit=1)
         if (
             update.chat_id == allowed_chat_id

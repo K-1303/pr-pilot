@@ -1,6 +1,6 @@
 import psycopg
 
-from pr_agent.domain.models import Draft, DraftStatus
+from pr_agent.domain.models import Draft, DraftFeedback, DraftStatus
 
 
 class PostgresDraftStore:
@@ -78,12 +78,35 @@ class PostgresDraftStore:
         with psycopg.connect(self._database_url) as connection:
             result = connection.execute(
                 """
-                UPDATE drafts SET final_body = %s
+                UPDATE drafts SET final_body = %s, learned_at = NULL
                 WHERE id = %s AND status = 'waiting'
                 """,
                 (body, draft_id),
             )
         return result.rowcount == 1
+
+    def feedback_candidates(self) -> list[DraftFeedback]:
+        with psycopg.connect(self._database_url) as connection:
+            rows = connection.execute(
+                """
+                SELECT id, body, final_body, path, reply_to, status
+                FROM drafts
+                WHERE learned_at IS NULL
+                  AND (
+                    status = 'rejected'
+                    OR (status = 'posted' AND final_body IS NOT NULL AND final_body <> body)
+                  )
+                ORDER BY id
+                """
+            ).fetchall()
+        return [self._feedback(row) for row in rows]
+
+    def mark_feedback_learned(self, draft_id: int) -> None:
+        with psycopg.connect(self._database_url) as connection:
+            connection.execute(
+                "UPDATE drafts SET learned_at = now() WHERE id = %s AND learned_at IS NULL",
+                (draft_id,),
+            )
 
     def start_posting(self, draft_id: int) -> Draft | None:
         with psycopg.connect(self._database_url) as connection:
@@ -181,4 +204,37 @@ class PostgresDraftStore:
             status=draft_status,
             message_id=message_id,
             external_id=external_id,
+        )
+
+    @staticmethod
+    def _feedback(row: tuple[object, ...]) -> DraftFeedback:
+        draft_id, body, final_body, path, reply_to, status = row
+        if (
+            not isinstance(draft_id, int)
+            or not isinstance(body, str)
+            or final_body is not None and not isinstance(final_body, str)
+            or path is not None and not isinstance(path, str)
+            or reply_to is not None and not isinstance(reply_to, int)
+            or status not in {"waiting", "posting", "posted", "rejected", "stale"}
+        ):
+            raise TypeError(f"Invalid draft feedback row: {row!r}")
+        if status == "waiting":
+            draft_status: DraftStatus = "waiting"
+        elif status == "posting":
+            draft_status = "posting"
+        elif status == "posted":
+            draft_status = "posted"
+        elif status == "rejected":
+            draft_status = "rejected"
+        elif status == "stale":
+            draft_status = "stale"
+        else:
+            raise TypeError(f"Invalid draft feedback status: {status!r}")
+        return DraftFeedback(
+            id=draft_id,
+            body=body,
+            final_body=final_body,
+            path=path,
+            reply_to=reply_to,
+            status=draft_status,
         )

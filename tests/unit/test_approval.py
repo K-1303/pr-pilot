@@ -3,7 +3,15 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from pr_agent.domain.models import PR, Comment, Draft, DraftStatus, PRDetails, Update
+from pr_agent.domain.models import (
+    PR,
+    Comment,
+    Draft,
+    DraftFeedback,
+    DraftStatus,
+    PRDetails,
+    Update,
+)
 from pr_agent.runtime.loop import _read_updates
 from pr_agent.services.approval import ApprovalService
 
@@ -14,6 +22,7 @@ class FakeHost:
         self.posts: list[tuple[object, ...]] = []
         self.existing_comment: str | None = None
         self.post_error: httpx.HTTPError | None = None
+        self.comments: list[Comment] = []
 
     def get_pr(self, ref: str) -> PRDetails:
         return PRDetails(ref, "Title", "", "author", "url", self.head_sha, "branch", "main", "open")
@@ -43,7 +52,11 @@ class FakeHost:
         raise AssertionError(ref)
 
     def get_comments(self, ref: str) -> list[Comment]:
-        raise AssertionError(ref)
+        del ref
+        return self.comments
+
+    def get_viewer_login(self) -> str:
+        return "test-user"
 
     def get_ci_status(self, ref: str) -> str | None:
         raise AssertionError(ref)
@@ -76,7 +89,8 @@ class FakeDraftStore:
         return []
 
     def set_message_id(self, draft_id: int, message_id: int) -> None:
-        del draft_id, message_id
+        if draft_id == self.draft.id:
+            self.draft = replace(self.draft, message_id=message_id)
 
     def start_posting(self, draft_id: int) -> Draft | None:
         if draft_id != self.draft.id or self.draft.status not in {"waiting", "posting"}:
@@ -102,24 +116,30 @@ class FakeDraftStore:
         self.draft = replace(self.draft, final_body=body)
         return True
 
+    def feedback_candidates(self) -> list[DraftFeedback]:
+        return []
+
+    def mark_feedback_learned(self, draft_id: int) -> None:
+        del draft_id
+
 
 class FakeMessenger:
     def __init__(self) -> None:
         self.messages: list[str] = []
-        self.edits: list[tuple[int, str, int]] = []
         self.finished: list[tuple[int, str]] = []
         self.callbacks: list[tuple[str, str]] = []
         self.incoming: list[Update] = []
+        self.sent_drafts: list[tuple[str, int]] = []
+        self.next_message_id = 101
 
     def send(self, text: str) -> None:
         self.messages.append(text)
 
     def send_draft(self, text: str, draft_id: int) -> int:
-        del text, draft_id
-        return 0
-
-    def edit_draft(self, message_id: int, text: str, draft_id: int) -> None:
-        self.edits.append((message_id, text, draft_id))
+        self.sent_drafts.append((text, draft_id))
+        message_id = self.next_message_id
+        self.next_message_id += 1
+        return message_id
 
     def finish_draft(self, message_id: int, text: str) -> None:
         self.finished.append((message_id, text))
@@ -156,6 +176,23 @@ class FakeRuntimeState:
         return 0
 
 
+class FakeMemoryRuntime:
+    def __init__(self) -> None:
+        self.commands: list[str] = []
+
+    def handle_command(self, text: str) -> str | None:
+        self.commands.append(text)
+        if text == "/memories":
+            return "Saved lessons"
+        return None
+
+    def prompt_context(self) -> str:
+        return ""
+
+    def run_one(self) -> bool:
+        return False
+
+
 def _draft() -> Draft:
     return Draft(
         id=14,
@@ -169,6 +206,40 @@ def _draft() -> Draft:
         status="waiting",
         message_id=53,
     )
+
+
+def test_approval_rejects_existing_draft_reply_to_own_comment() -> None:
+    host = FakeHost()
+    host.comments = [Comment("test-user", "Agent comment", "2027-01-01", 77, "src/main.go", 40)]
+    draft = replace(_draft(), reply_to=77)
+    store = FakeDraftStore(draft)
+    messenger = FakeMessenger()
+
+    ApprovalService(host, store, messenger, 7).handle_update(
+        Update(1, 7, "", message_id=53, callback_data="draft:approve:14", callback_query_id="cb")
+    )
+
+    assert host.posts == []
+    assert store.draft.status == "stale"
+    assert messenger.callbacks == [("cb", "Reply target is not eligible; draft marked stale.")]
+
+
+def test_approval_posts_reply_to_thread_root_when_selected_comment_is_a_reply() -> None:
+    host = FakeHost()
+    host.comments = [
+        Comment("test-user", "Original comment", "2027-01-01", 77, "src/main.go", 40),
+        Comment("reviewer", "Reply to original", "2027-01-01", 79, "src/main.go", 40, 77),
+    ]
+    draft = replace(_draft(), reply_to=79)
+    store = FakeDraftStore(draft)
+    messenger = FakeMessenger()
+
+    ApprovalService(host, store, messenger, 7).handle_update(
+        Update(1, 7, "", message_id=53, callback_data="draft:approve:14", callback_query_id="cb")
+    )
+
+    assert store.draft.status == "posted"
+    assert host.posts[0][-1] == 77
 
 
 def test_approval_posts_only_after_approval_and_stamps_idempotency_marker() -> None:
@@ -215,8 +286,12 @@ def test_edit_is_saved_only_for_waiting_draft_reply() -> None:
 
     assert handled
     assert store.draft.final_body == "Edited draft text"
-    assert messenger.edits[0] == (53, messenger.edits[0][1], 14)
-    assert "Edited draft text" in messenger.edits[0][1]
+    assert store.draft.message_id == 101
+    assert len(messenger.sent_drafts) == 1
+    assert "Edited draft text" in messenger.sent_drafts[0][0]
+    assert messenger.finished == [
+        (53, "Draft #14 was updated. Use the newer approval card.")
+    ]
 
 
 def test_retry_finds_existing_github_marker_without_posting_twice() -> None:
@@ -303,7 +378,25 @@ def test_failed_callback_is_consumed_instead_of_replayed(monkeypatch: pytest.Mon
     state = FakeRuntimeState()
     approval = ApprovalService(host, store, messenger, allowed_chat_id=7)
 
-    _read_updates(messenger, state, host, 7, approval)
+    _read_updates(messenger, state, host, 7, approval, FakeMemoryRuntime())
 
     assert state.offset == 9
     assert store.draft.status == "waiting"
+
+
+def test_memory_commands_are_handled_only_in_the_allowed_chat() -> None:
+    host = FakeHost()
+    store = FakeDraftStore(_draft())
+    messenger = FakeMessenger()
+    messenger.incoming = [
+        Update(1, 99, "/memories"),
+        Update(2, 7, "/memories"),
+    ]
+    memory = FakeMemoryRuntime()
+    state = FakeRuntimeState()
+
+    _read_updates(messenger, state, host, 7, ApprovalService(host, store, messenger, 7), memory)
+
+    assert memory.commands == ["/memories"]
+    assert messenger.messages == ["Saved lessons"]
+    assert state.offset == 3

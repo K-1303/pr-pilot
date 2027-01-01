@@ -38,17 +38,6 @@ class TelegramAdapter:
             raise TelegramAPIError("Telegram sendMessage response omitted message_id")
         return message_id
 
-    def edit_draft(self, message_id: int, text: str, draft_id: int) -> None:
-        self._post(
-            f"{self._base_url}/editMessageText",
-            json={
-                "chat_id": self._chat_id,
-                "message_id": message_id,
-                "text": text,
-                "reply_markup": self._keyboard(draft_id),
-            },
-        )
-
     def finish_draft(self, message_id: int, text: str) -> None:
         self._post(
             f"{self._base_url}/editMessageText",

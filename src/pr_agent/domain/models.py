@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 DraftStatus = Literal["waiting", "posting", "posted", "rejected", "stale"]
+LessonSource = Literal["seed", "edit", "rejection"]
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class Comment:
     id: int | None = None
     path: str | None = None
     line: int | None = None
+    in_reply_to_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,23 @@ class Draft:
     status: DraftStatus
     message_id: int | None = None
     external_id: str | None = None
+
+
+@dataclass(frozen=True)
+class DraftFeedback:
+    id: int
+    body: str
+    final_body: str | None
+    path: str | None
+    reply_to: int | None
+    status: DraftStatus
+
+
+@dataclass(frozen=True)
+class Lesson:
+    id: int
+    content: str
+    source: LessonSource
 
 
 @dataclass(frozen=True)
